@@ -2118,6 +2118,21 @@ struct AutomationServer::VerbSpec {
 
 namespace {
 
+// Verbs that are pure introspection — allowed even in observe-only mode
+// (#4188 area 6). Everything else (drive/connect/capture/keying) is refused
+// when m_readOnly is set. Canonical names; aliases resolve to these.
+bool isReadOnlyVerb(const QString& name)
+{
+    static const QSet<QString> kSafe = {
+        QStringLiteral("ping"),     QStringLiteral("verbs"),
+        QStringLiteral("whoami"),   QStringLiteral("dumpTree"),
+        QStringLiteral("grab"),     QStringLiteral("get"),
+        QStringLiteral("log"),      QStringLiteral("floors"),
+        QStringLiteral("streams"),  QStringLiteral("hitTest"),
+    };
+    return kSafe.contains(name);
+}
+
 QString vtok(const QList<QByteArray>& p, int i)
 {
     return QString::fromUtf8(p.value(i));
@@ -2217,6 +2232,7 @@ const std::vector<AutomationServer::VerbSpec>& AutomationServer::verbRegistry()
                     {QStringLiteral("app"), QStringLiteral("AetherSDR")},
                     {QStringLiteral("version"), QCoreApplication::applicationVersion()},
                     {QStringLiteral("authRequired"), !self.m_authToken.isEmpty()},
+                    {QStringLiteral("readOnly"), self.m_readOnly},
                 };
             });
 
@@ -2827,6 +2843,20 @@ QJsonObject AutomationServer::handleLine(const QByteArray& line, QLocalSocket* s
                 "in your MCP client from Radio Setup -> Network -> Agent "
                 "Automation."));
         }
+    }
+
+    // Observe-only gate (#4188 area 6). When the operator has enabled
+    // read-only mode (Radio Setup -> Network -> "Observe only"), refuse any
+    // verb that isn't pure introspection — no driving, no connect/capture, no
+    // keying. Enforced HERE in the bridge (not the MCP client) so it can't be
+    // bypassed by talking to the socket directly. Uses the resolved canonical
+    // name so aliases are covered.
+    if (m_readOnly && !isReadOnlyVerb(spec->name)) {
+        qCWarning(lcAutomation) << "read-only mode: refused" << spec->name;
+        return err(QStringLiteral("read-only mode: '") + spec->name
+                   + QStringLiteral("' is blocked. This bridge is observe-only "
+                                    "— uncheck \"Observe only\" in Radio Setup "
+                                    "-> Network to allow driving."));
     }
 
     return spec->dispatch(*this, a, sock);
@@ -7253,6 +7283,7 @@ QJsonObject AutomationServer::doWhoami() const
         {QStringLiteral("guiClientIdTransient"),
          AppSettings::instance().guiClientIdentityIsTransient()},
         {QStringLiteral("txAllowed"), m_txAllowed},
+        {QStringLiteral("readOnly"), m_readOnly},
         {QStringLiteral("version"), QCoreApplication::applicationVersion()},
     };
 }
